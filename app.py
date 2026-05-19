@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+/env python3
 import streamlit as st
 import pandas as pd
 import tempfile
@@ -33,29 +33,40 @@ def normalize_vin_column(df: pd.DataFrame, source_name: str) -> pd.DataFrame:
     df = df[df['VIN'].notna() & (df['VIN'] != '') & (df['VIN'] != 'NAN')]
     return df
 
-def maybe_normalize_days_enrolled(df: pd.DataFrame) -> Tuple[pd.DataFrame, bool]:
-    """Strip DAYS_ENROLLED if present. Return (df, has_days_enrolled)."""
+def maybe_normalize_status_columns(df: pd.DataFrame) -> Tuple[pd.DataFrame, bool, bool]:
+    """Strip STATUS and DAYS_IN_STATUS if present. Return (df, has_status, has_days_in_status)."""
     df = df.copy()
-    has_days_enrolled = 'DAYS_ENROLLED' in df.columns
-    if has_days_enrolled:
-        df['DAYS_ENROLLED'] = df['DAYS_ENROLLED'].astype(str).str.strip()
-    return df, has_days_enrolled
+    has_status = 'STATUS' in df.columns
+    has_days_in_status = 'DAYS_IN_STATUS' in df.columns
+    if has_status:
+        df['STATUS'] = df['STATUS'].astype(str).str.strip()
+    if has_days_in_status:
+        df['DAYS_IN_STATUS'] = df['DAYS_IN_STATUS'].astype(str).str.strip()
+    return df, has_status, has_days_in_status
 
 def export_missing_vins(combined_vins: pd.DataFrame, enrolled_vins: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
     """Export VINs in combined not present in enrolled. Returns (missing_df, count)."""
     missing = combined_vins[~combined_vins['VIN'].isin(enrolled_vins['VIN'])]
     return missing, len(missing)
 
-def export_matched_with_days_enrolled(combined_vins: pd.DataFrame, enrolled: pd.DataFrame, has_days_enrolled: bool) -> Tuple[pd.DataFrame, int]:
-    """If DAYS_ENROLLED exists, export matched VINs and DAYS_ENROLLED."""
-    if not has_days_enrolled:
-        return pd.DataFrame(), 0
+def export_matched_with_status(combined_vins: pd.DataFrame, enrolled: pd.DataFrame, has_status: bool, has_days_in_status: bool) -> Tuple[pd.DataFrame, int]:
+    """Export matched VINs with STATUS and DAYS_IN_STATUS if available."""
+    merge_cols = ['VIN']
+    if has_status:
+        merge_cols.append('STATUS')
+    if has_days_in_status:
+        merge_cols.append('DAYS_IN_STATUS')
+    
+    if len(merge_cols) == 1:
+        # No extra columns to bring in, just return matched VINs
+        matched_vins = combined_vins[combined_vins['VIN'].isin(enrolled['VIN'])][['VIN']].drop_duplicates()
+        return matched_vins, len(matched_vins)
     
     # Deduplicate by VIN to avoid multiple values per VIN (keep first occurrence)
     dedup_enrolled = enrolled.drop_duplicates(subset=['VIN'], keep='first')
     matched = pd.merge(
         combined_vins[['VIN']].drop_duplicates(),
-        dedup_enrolled[['VIN', 'DAYS_ENROLLED']],
+        dedup_enrolled[merge_cols],
         on='VIN',
         how='inner'
     )
@@ -94,21 +105,19 @@ def run_ford_reconciliation(combined_csv: str, enrolled_csv: str, output_xlsx: s
     # Normalize VIN columns
     combined_df = normalize_vin_column(combined_df, "Combined Invoice CSV")
     enrolled_df = normalize_vin_column(enrolled_df, "Current Enrolled CSV")
-    enrolled_df, has_days_enrolled = maybe_normalize_days_enrolled(enrolled_df)
+    enrolled_df, has_status, has_days_in_status = maybe_normalize_status_columns(enrolled_df)
     
     # Generate reconciliation results
     missing_df, missing_count = export_missing_vins(combined_df, enrolled_df)
-    matched_df, matched_count = export_matched_with_days_enrolled(combined_df, enrolled_df, has_days_enrolled)
+    matched_df, matched_count = export_matched_with_status(combined_df, enrolled_df, has_status, has_days_in_status)
     
     # Create summary
     summary_data = [
         ["Total VINs in Combined Invoice", len(combined_df)],
         ["Total VINs in Current Enrolled", len(enrolled_df)],
         ["Missing VINs (in invoice, not enrolled)", missing_count],
+        ["Matched VINs", matched_count],
     ]
-    
-    if has_days_enrolled:
-        summary_data.append(["Matched VINs with DAYS_ENROLLED", matched_count])
     
     summary_df = pd.DataFrame(summary_data, columns=["Metric", "Value"])
     
@@ -119,8 +128,8 @@ def run_ford_reconciliation(combined_csv: str, enrolled_csv: str, output_xlsx: s
         summary_df.to_excel(writer, index=False, sheet_name="Summary")
         missing_df.to_excel(writer, index=False, sheet_name="Missing_Ford_VINs")
         
-        if has_days_enrolled and not matched_df.empty:
-            matched_df.to_excel(writer, index=False, sheet_name="Matched_VINs_with_Days")
+        if not matched_df.empty:
+            matched_df.to_excel(writer, index=False, sheet_name="Matched_VINs")
         
         # Apply styling
         wb = writer.book
@@ -155,7 +164,7 @@ with col2:
     enrolled_file = st.file_uploader(
         "Upload Current Enrolled CSV file", 
         type=['csv'],
-        help="Expected format: CSV with VIN column (and optional DAYS_ENROLLED column)",
+        help="Expected format: CSV with VIN column (and optional STATUS, DAYS_IN_STATUS columns)",
         key="enrolled"
     )
     if enrolled_file:
@@ -244,11 +253,11 @@ with st.expander("📋 Instructions", expanded=False):
     ### Output file contains:
     - **Summary**: Overall reconciliation metrics
     - **Missing_Ford_VINs**: VINs found in invoices but not in enrollment database
-    - **Matched_VINs_with_Days**: VINs that match between datasets (if DAYS_ENROLLED column exists)
+    - **Matched_VINs**: VINs that match between datasets (with STATUS and DAYS_IN_STATUS if available)
     
     ### File format requirements:
     - **Combined Invoice CSV**: Must contain 'VIN' column
-    - **Current Enrolled CSV**: Must contain 'VIN' column (DAYS_ENROLLED column is optional)
+    - **Current Enrolled CSV**: Must contain 'VIN' column (STATUS and DAYS_IN_STATUS columns are optional)
     
     ### Example SQL for enrolled data:
     ```sql
@@ -261,3 +270,4 @@ with st.expander("📋 Instructions", expanded=False):
 # Footer
 st.markdown("---")
 st.markdown("*Ford Pro Invoice Reconciliation Tool - Monthly reconciliation between invoices and enrollment database*")
+
